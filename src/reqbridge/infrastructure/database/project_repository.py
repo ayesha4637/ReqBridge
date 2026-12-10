@@ -26,26 +26,40 @@ class ProjectRepository:
         })
         return project.id
 
+    def _include_project_id(self, project: dict | None) -> dict | None:
+        """Expose MongoDB's internal project ID to the API."""
+        if project is None:
+            return None
+
+        project["project_id"] = str(project.pop("_id"))
+        return project
+
     def get_by_id(self, project_id: str) -> dict | None:
-        return self.collection.find_one(
-            {"_id": project_id},
-            {"_id": 0},
-        )
+        project = self.collection.find_one({"_id": project_id})
+        return self._include_project_id(project)
 
     def get_by_client(self, client_id: str) -> list[dict]:
-        return list(self.collection.find(
-            {"client_id": client_id},
-            {"_id": 0},
-        ))
+        projects = self.collection.find({"client_id": client_id})
+        return [
+            self._include_project_id(project)
+            for project in projects
+        ]
 
     def get_by_analyst(self, analyst_id: str) -> list[dict]:
-        return list(self.collection.find(
-            {"business_analyst_id": analyst_id},
-            {"_id": 0},
-        ))
+        projects = self.collection.find({
+            "business_analyst_id": analyst_id
+        })
+        return [
+            self._include_project_id(project)
+            for project in projects
+        ]
 
     def get_all(self) -> list[dict]:
-        return list(self.collection.find({}, {"_id": 0}))
+        projects = self.collection.find({})
+        return [
+            self._include_project_id(project)
+            for project in projects
+        ]
 
     def assign_analyst(
         self,

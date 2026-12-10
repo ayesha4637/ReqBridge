@@ -1,8 +1,9 @@
-﻿"""Reusable Groq LLM client for ReqBridge."""
+﻿
+"""Reusable Groq LLM client for ReqBridge."""
 
 import os
 
-from groq import Groq, APIError, APIConnectionError
+from groq import Groq, APIError, APIConnectionError, APITimeoutError
 
 from reqbridge.core.exceptions import AIServiceError
 from reqbridge.core.logger import get_logger
@@ -41,6 +42,11 @@ class GroqAIClient:
     ) -> str:
         """Generate a text response using Groq."""
 
+        if not messages:
+            raise AIServiceError(
+                "At least one message is required for AI generation."
+            )
+
         try:
             response = self.client.chat.completions.create(
                 model=self.model,
@@ -49,22 +55,45 @@ class GroqAIClient:
                 max_tokens=max_tokens,
             )
 
+            if not response.choices:
+                raise AIServiceError(
+                    "Groq returned no response choices."
+                )
+
             content = response.choices[0].message.content
 
-            if not content or not content.strip():
+            if not isinstance(content, str) or not content.strip():
                 raise AIServiceError(
                     "Groq returned an empty response."
                 )
+
+            logger.info(
+                "Groq response generated successfully using model %s.",
+                self.model,
+            )
 
             return content.strip()
 
         except AIServiceError:
             raise
 
-        except (APIError, APIConnectionError) as error:
+        except (APIConnectionError, APITimeoutError) as error:
+            logger.exception("Groq connection or timeout error.")
+
+            raise AIServiceError(
+                "Unable to connect to Groq. Please try again."
+            ) from error
+
+        except APIError as error:
             logger.exception("Groq API request failed.")
 
             raise AIServiceError(
-                "Unable to generate an AI response. "
-                "Check Groq availability and API configuration."
+                "Groq API request failed. Check API availability and configuration."
+            ) from error
+
+        except Exception as error:
+            logger.exception("Unexpected Groq client error.")
+
+            raise AIServiceError(
+                "An unexpected error occurred during AI generation."
             ) from error

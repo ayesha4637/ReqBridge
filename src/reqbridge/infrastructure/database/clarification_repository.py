@@ -14,31 +14,45 @@ class ClarificationRepository:
         self.collection = self.database["clarifications"]
 
     def save(self, clarification: dict) -> None:
+        """Save a new clarification question."""
+
         self.collection.insert_one(clarification)
 
     def get_by_id(self, clarification_id: str) -> dict | None:
+        """Retrieve a clarification by its ID."""
+
         return self.collection.find_one(
-            {"clarification_id": clarification_id},
+            {"clarification_id": str(clarification_id)},
             {"_id": 0},
         )
 
-    def get_by_requirement(self, requirement_id: str) -> list[dict]:
+    def get_by_requirement(
+        self,
+        requirement_id: str,
+    ) -> list[dict]:
+        """Retrieve all clarifications for a requirement."""
+
         return list(
             self.collection.find(
-                {"requirement_id": requirement_id},
+                {"requirement_id": str(requirement_id)},
                 {"_id": 0},
-            )
+            ).sort("created_at", 1)
         )
 
-    def get_pending(self, requirement_id: str) -> list[dict]:
+    def get_pending(
+        self,
+        requirement_id: str,
+    ) -> list[dict]:
+        """Retrieve unanswered clarification questions."""
+
         return list(
             self.collection.find(
                 {
-                    "requirement_id": requirement_id,
+                    "requirement_id": str(requirement_id),
                     "status": "pending",
                 },
                 {"_id": 0},
-            )
+            ).sort("created_at", 1)
         )
 
     def submit_answer(
@@ -46,9 +60,16 @@ class ClarificationRepository:
         clarification_id: str,
         answer: str,
     ) -> bool:
+        """Save an answer only if the question is still pending."""
+
+        answer = answer.strip()
+
+        if not answer:
+            return False
+
         result = self.collection.update_one(
             {
-                "clarification_id": clarification_id,
+                "clarification_id": str(clarification_id),
                 "status": "pending",
             },
             {
@@ -61,3 +82,16 @@ class ClarificationRepository:
         )
 
         return result.modified_count > 0
+
+    def delete_by_requirement(
+        self,
+        requirement_id: str,
+    ) -> int:
+        """Delete all clarification questions for a requirement."""
+
+        result = self.collection.delete_many(
+            {"requirement_id": str(requirement_id)}
+        )
+
+        return result.deleted_count
+

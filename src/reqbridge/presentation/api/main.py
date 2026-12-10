@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from reqbridge.domain.entities.requirement import (
     Requirement,
@@ -41,6 +41,10 @@ from reqbridge.presentation.api.dependencies import (
 )
 
 
+# ============================================================
+# APPLICATION
+# ============================================================
+
 app = FastAPI(
     title="ReqBridge API",
     description="AI-Powered Requirements Engineering Assistant",
@@ -48,7 +52,9 @@ app = FastAPI(
 )
 
 
-# Register API routers
+# ============================================================
+# ROUTERS
+# ============================================================
 
 app.include_router(auth_router)
 app.include_router(user_router)
@@ -56,7 +62,9 @@ app.include_router(project_router)
 app.include_router(meeting_router)
 
 
-# Initialize application services
+# ============================================================
+# SERVICES
+# ============================================================
 
 analysis_service = RequirementAnalysisService()
 clarification_service = ClarificationService()
@@ -65,7 +73,9 @@ srs_generator = SRSGenerator()
 access_service = RequirementAccessService()
 
 
-# Request models
+# ============================================================
+# REQUEST MODELS
+# ============================================================
 
 class RequirementInput(BaseModel):
     description: str
@@ -73,33 +83,60 @@ class RequirementInput(BaseModel):
 
 
 class RequirementUpdate(BaseModel):
-    description: str
+    description: str = Field(min_length=5)
     language: str
 
 
 class ClarificationAnswer(BaseModel):
-    answer: str
+    answer: str = Field(min_length=1)
 
 
-# Helper functions
+# ============================================================
+# HELPER FUNCTIONS
+# ============================================================
 
 def get_user_id(user: dict) -> str:
     return str(user.get("id") or user.get("_id") or "")
 
 
-def get_accessible_requirement(requirement_id: str, user: dict):
+def get_accessible_requirement(
+    requirement_id: str,
+    user: dict,
+):
     requirement = repository.get_by_id(requirement_id)
 
     if requirement is None:
-        raise HTTPException(404, "Requirement not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Requirement not found.",
+        )
 
     if not access_service.can_view(user, requirement):
-        raise HTTPException(404, "Requirement not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Requirement not found.",
+        )
 
     return requirement
 
 
-# General endpoints
+def quality_response(quality) -> dict:
+    """Convert requirement quality analysis into an API response."""
+
+    return {
+        "requirement_type": quality.requirement_type,
+        "ethical_category": quality.ethical_category,
+        "is_vague": quality.is_vague,
+        "is_incomplete": quality.is_incomplete,
+        "is_duplicate": quality.is_duplicate,
+        "is_conflicting": quality.is_conflicting,
+        "issues": quality.issues,
+    }
+
+
+# ============================================================
+# GENERAL ENDPOINTS
+# ============================================================
 
 @app.get("/")
 def home():
@@ -117,7 +154,9 @@ def health_check():
     }
 
 
-# Requirement endpoints
+# ============================================================
+# REQUIREMENT MANAGEMENT
+# ============================================================
 
 @app.post("/requirements")
 def submit_requirement(
@@ -131,40 +170,52 @@ def submit_requirement(
             created_by=get_user_id(current_user),
         )
 
+        # Validate minimum requirement length.
+        if len(requirement.description) < 5:
+            raise ValueError(
+                "Requirement description must contain at least 5 characters."
+            )
+
         quality = analysis_service.submit_requirement(requirement)
 
         return {
             "message": "Requirement submitted successfully",
             "requirement_id": str(requirement.id),
             "submitted_by": current_user["full_name"],
+            "description": requirement.description,
+            "language": requirement.language,
             "status": requirement.status.value,
-            "requirement_type": quality.requirement_type,
-            "ethical_category": quality.ethical_category,
-            "is_vague": quality.is_vague,
-            "is_incomplete": quality.is_incomplete,
-            "is_duplicate": quality.is_duplicate,
-            "is_conflicting": quality.is_conflicting,
-            "issues": quality.issues,
+            **quality_response(quality),
         }
 
     except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error))
+        raise HTTPException(
+            status_code=400,
+            detail=str(error),
+        )
 
 
 @app.get("/requirements")
 def get_requirements(
     current_user: Annotated[dict, Depends(get_current_user)],
 ):
-    if current_user["role"] == UserRole.CLIENT.value:
-        return repository.get_all(owner_id=get_user_id(current_user))
+    role = current_user["role"]
 
-    if current_user["role"] in (
+    if role == UserRole.CLIENT.value:
+        return repository.get_all(
+            owner_id=get_user_id(current_user)
+        )
+
+    if role in (
         UserRole.ADMINISTRATOR.value,
         UserRole.BUSINESS_ANALYST.value,
     ):
         return repository.get_all()
 
-    raise HTTPException(403, "Access denied.")
+    raise HTTPException(
+        status_code=403,
+        detail="Access denied.",
+    )
 
 
 @app.get("/requirements/{requirement_id}")
@@ -172,7 +223,10 @@ def get_requirement(
     requirement_id: str,
     current_user: Annotated[dict, Depends(get_current_user)],
 ):
-    return get_accessible_requirement(requirement_id, current_user)
+    return get_accessible_requirement(
+        requirement_id,
+        current_user,
+    )
 
 
 @app.put("/requirements/{requirement_id}")
@@ -199,22 +253,22 @@ def edit_requirement(
         )
 
         if quality is None:
-            raise HTTPException(404, "Requirement not found.")
+            raise HTTPException(
+                status_code=404,
+                detail="Requirement not found.",
+            )
 
         return {
             "message": "Requirement updated successfully",
             "requirement_id": requirement_id,
-            "requirement_type": quality.requirement_type,
-            "ethical_category": quality.ethical_category,
-            "issues": quality.issues,
-            "is_vague": quality.is_vague,
-            "is_incomplete": quality.is_incomplete,
-            "is_duplicate": quality.is_duplicate,
-            "is_conflicting": quality.is_conflicting,
+            **quality_response(quality),
         }
 
     except ValueError as error:
-        raise HTTPException(400, str(error))
+        raise HTTPException(
+            status_code=400,
+            detail=str(error),
+        )
 
 
 @app.patch("/requirements/{requirement_id}/status")
@@ -233,13 +287,21 @@ def update_requirement_status(
 ):
     get_accessible_requirement(requirement_id, current_user)
 
-    allowed = {status.value for status in RequirementStatus}
+    allowed = {
+        status.value for status in RequirementStatus
+    }
 
     if new_status not in allowed:
-        raise HTTPException(400, "Invalid requirement status.")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid requirement status.",
+        )
 
     if not repository.update_status(requirement_id, new_status):
-        raise HTTPException(404, "Requirement not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Requirement not found.",
+        )
 
     return {
         "message": "Requirement status updated",
@@ -248,7 +310,9 @@ def update_requirement_status(
     }
 
 
-# Clarification endpoints
+# ============================================================
+# CLARIFICATION MANAGEMENT
+# ============================================================
 
 @app.post("/requirements/{requirement_id}/clarifications")
 def generate_clarifications(
@@ -265,14 +329,20 @@ def generate_clarifications(
 ):
     get_accessible_requirement(requirement_id, current_user)
 
-    questions = clarification_service.generate_questions(requirement_id)
+    questions = clarification_service.generate_questions(
+        requirement_id
+    )
 
     if questions is None:
-        raise HTTPException(404, "Requirement not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Requirement not found.",
+        )
 
     return {
         "requirement_id": requirement_id,
         "questions": questions,
+        "total_questions": len(questions),
     }
 
 
@@ -283,14 +353,20 @@ def get_clarifications(
 ):
     get_accessible_requirement(requirement_id, current_user)
 
-    questions = clarification_service.get_questions(requirement_id)
+    questions = clarification_service.get_questions(
+        requirement_id
+    )
 
     if questions is None:
-        raise HTTPException(404, "Requirement not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Requirement not found.",
+        )
 
     return {
         "requirement_id": requirement_id,
         "clarifications": questions,
+        "total_questions": len(questions),
     }
 
 
@@ -301,14 +377,20 @@ def get_pending_clarifications(
 ):
     get_accessible_requirement(requirement_id, current_user)
 
-    questions = clarification_service.get_pending_questions(requirement_id)
+    questions = clarification_service.get_pending_questions(
+        requirement_id
+    )
 
     if questions is None:
-        raise HTTPException(404, "Requirement not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Requirement not found.",
+        )
 
     return {
         "requirement_id": requirement_id,
         "pending_questions": questions,
+        "total_pending": len(questions),
     }
 
 
@@ -321,12 +403,17 @@ def submit_clarification_answer(
         Depends(require_roles(UserRole.CLIENT)),
     ],
 ):
-    clarification = clarification_service.clarification_repository.get_by_id(
-        clarification_id
+    clarification = (
+        clarification_service.clarification_repository.get_by_id(
+            clarification_id
+        )
     )
 
     if clarification is None:
-        raise HTTPException(404, "Clarification not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Clarification not found.",
+        )
 
     get_accessible_requirement(
         clarification["requirement_id"],
@@ -341,17 +428,22 @@ def submit_clarification_answer(
 
         if result is None:
             raise HTTPException(
-                404,
-                "Clarification not found or already answered.",
+                status_code=404,
+                detail="Clarification not found or already answered.",
             )
 
         return result
 
     except ValueError as error:
-        raise HTTPException(400, str(error))
+        raise HTTPException(
+            status_code=400,
+            detail=str(error),
+        )
 
 
-# Requirement deletion
+# ============================================================
+# REQUIREMENT DELETION
+# ============================================================
 
 @app.delete("/requirements/{requirement_id}")
 def delete_requirement(
@@ -361,17 +453,26 @@ def delete_requirement(
         Depends(require_roles(UserRole.ADMINISTRATOR)),
     ],
 ):
-    get_accessible_requirement(requirement_id, current_user)
+    get_accessible_requirement(
+        requirement_id,
+        current_user,
+    )
 
     if not repository.delete(requirement_id):
-        raise HTTPException(404, "Requirement not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Requirement not found.",
+        )
 
     return {
         "message": "Requirement deleted successfully",
+        "requirement_id": requirement_id,
     }
 
 
-# SRS generation
+# ============================================================
+# IEEE SRS GENERATION
+# ============================================================
 
 @app.post("/requirements/{requirement_id}/generate-srs")
 def generate_srs(
@@ -393,8 +494,8 @@ def generate_srs(
 
     if requirement["status"] != RequirementStatus.APPROVED.value:
         raise HTTPException(
-            403,
-            "SRS can only be generated for approved requirements.",
+            status_code=403,
+            detail="SRS can only be generated for approved requirements.",
         )
 
     try:
@@ -411,6 +512,6 @@ def generate_srs(
 
     except Exception:
         raise HTTPException(
-            500,
-            "SRS generation failed.",
+            status_code=500,
+            detail="SRS generation failed.",
         )

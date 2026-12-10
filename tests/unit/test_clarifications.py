@@ -1,5 +1,5 @@
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -18,8 +18,12 @@ def service():
     return obj
 
 
-def make_quality(vague=False, incomplete=False,
-                 duplicate=False, conflicting=False):
+def make_quality(
+    vague=False,
+    incomplete=False,
+    duplicate=False,
+    conflicting=False,
+):
     return RequirementQuality(
         is_vague=vague,
         is_incomplete=incomplete,
@@ -34,15 +38,28 @@ def test_generate_questions_for_vague_requirement(service):
         "description": "The system should be fast."
     }
     service.requirement_repository.get_descriptions_except.return_value = []
-    service.quality_checker.analyze.return_value = make_quality(vague=True)
     service.clarification_repository.get_by_requirement.return_value = []
 
-    result = service.generate_questions("REQ-1")
+    ai_response = """
+    {
+        "questions": [
+            "What response time is expected?",
+            "Which operations require high performance?"
+        ]
+    }
+    """
 
-    assert len(result) == 1
-    assert result[0]["status"] == "pending"
-    assert result[0]["requirement_id"] == "REQ-1"
-    service.clarification_repository.save.assert_called_once()
+    with patch(
+        "reqbridge.application.services.clarification_service.GroqAIClient"
+    ) as mock_ai:
+        mock_ai.return_value.generate.return_value = ai_response
+
+        result = service.generate_questions("REQ-1")
+
+    assert len(result) == 2
+    assert all(item["status"] == "pending" for item in result)
+    assert all(item["requirement_id"] == "REQ-1" for item in result)
+    assert service.clarification_repository.save.call_count == 2
 
 
 def test_generate_questions_requirement_not_found(service):
@@ -54,14 +71,159 @@ def test_generate_questions_requirement_not_found(service):
 
 
 def test_generate_questions_avoids_duplicates(service):
+    existing_question = "What response time is expected?"
+
     service.requirement_repository.get_by_id.return_value = {
         "description": "The system should be fast."
     }
     service.requirement_repository.get_descriptions_except.return_value = []
-    service.quality_checker.analyze.return_value = make_quality(vague=True)
+    service.clarification_repository.get_by_requirement.return_value = [
+        {"question": existing_question, "answer": None}
+    ]
+
+    ai_response = """
+    {
+        "questions": [
+            "What response time is expected?"
+        ]
+    }
+    """
+
+    with patch(
+        "reqbridge.application.services.clarification_service.GroqAIClient"
+    ) as mock_ai:
+        mock_ai.return_value.generate.return_value = ai_response
+
+        result = service.generate_questions("REQ-1")
+
+    assert result == []
+    service.clarification_repository.save.assert_not_called()
+
+
+def test_generate_questions_handles_answered_context(service):
+    service.requirement_repository.get_by_id.return_value = {
+        "description": "Users can log in."
+    }
+    service.requirement_repository.get_descriptions_except.return_value = []
     service.clarification_repository.get_by_requirement.return_value = [
         {
-            "question": "Can you provide more specific details about this requirement?"
+            "question": "Which login method?",
+            "answer": "Email and password",
+        }
+    ]
+
+    ai_response = '{"questions": ["Is two-factor authentication required?"]}'
+
+    with patch(
+        "reqbridge.application.services.clarification_service.GroqAIClient"
+    ) as mock_ai:
+        mock_ai.return_value.generate.return_value = ai_response
+
+        result = service.generate_questions("REQ-1")
+
+    assert len(result) == 1
+    assert result[0]["question"] == (
+        "Is two-factor authentication required?"
+    )
+
+
+def test_generate_questions_invalid_ai_response_uses_fallback(service):
+    service.requirement_repository.get_by_id.return_value = {
+        "description": "The system should be fast."
+    }
+    service.requirement_repository.get_descriptions_except.return_value = []
+    service.clarification_repository.get_by_requirement.return_value = []
+    service.quality_checker.analyze.return_value = make_quality(vague=True)
+
+    with patch(
+        "reqbridge.application.services.clarification_service.GroqAIClient"
+    ) as mock_ai:
+        mock_ai.return_value.generate.return_value = "Invalid JSON"
+
+        result = service.generate_questions("REQ-1")
+
+    assert len(result) == 1
+    assert result[0]["status"] == "pending"
+    assert result[0]["requirement_id"] == "REQ-1"
+    assert "clarify" in result[0]["question"].lower()
+    service.quality_checker.analyze.assert_called_once()
+    service.clarification_repository.save.assert_called_once()
+
+
+def test_issue_count_uses_boolean_quality_flags(service):
+    quality = make_quality(
+        vague=True,
+        incomplete=True,
+        duplicate=True,
+    )
+
+    assert service._get_issue_count(quality) == 3
+
+
+def test_issue_count_returns_zero_without_detected_issues(service):
+    quality = make_quality()
+
+    assert service._get_issue_count(quality) == 0
+
+
+def test_fallback_generates_urdu_questions(service):
+    quality = make_quality(vague=True)
+
+    questions = service._create_fallback_questions(
+        quality_analysis=quality,
+        limit=2,
+        language="Urdu",
+    )
+
+    assert len(questions) == 1
+    assert "وضاحت" in questions[0]
+
+
+def test_generate_questions_does_not_repeat_answered_questions(service):
+    service.requirement_repository.get_by_id.return_value = {
+        "description": "The system should be fast."
+    }
+    service.requirement_repository.get_descriptions_except.return_value = []
+    service.clarification_repository.get_by_requirement.return_value = [
+        {
+            "question": "What response time is expected?",
+            "answer": "Two seconds",
+            "status": "answered",
+        }
+    ]
+
+    ai_response = """
+    {
+        "questions": [
+            "What response time is expected?",
+            "Which operations require high performance?"
+        ]
+    }
+    """
+
+    with patch(
+        "reqbridge.application.services.clarification_service.GroqAIClient"
+    ) as mock_ai:
+        mock_ai.return_value.generate.return_value = ai_response
+
+        result = service.generate_questions("REQ-1")
+
+    assert len(result) == 1
+    assert result[0]["question"] == (
+        "Which operations require high performance?"
+    )
+
+
+def test_generate_questions_does_not_generate_while_pending(service):
+    service.requirement_repository.get_by_id.return_value = {
+        "description": "The system should be fast."
+    }
+    service.requirement_repository.get_descriptions_except.return_value = []
+    service.clarification_repository.get_by_requirement.return_value = [
+        {
+            "question": "What response time is expected?",
+            "answer": None,
+            "status": "pending",
         }
     ]
 
@@ -135,11 +297,10 @@ def test_submit_answer_all_questions_completed(service):
     service.clarification_repository.get_by_requirement.return_value = [
         {
             "question": "Which login method?",
-            "answer": "Email and password"
+            "answer": "Email and password",
         }
     ]
     service.requirement_repository.get_descriptions_except.return_value = []
-    service.quality_checker.analyze.return_value = make_quality()
 
     result = service.submit_answer("CL-1", "Email and password")
 

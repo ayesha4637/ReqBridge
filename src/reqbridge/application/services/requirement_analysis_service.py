@@ -26,7 +26,7 @@ class RequirementAnalysisService:
         description: str,
         existing_requirements: list[str] | None = None,
     ) -> RequirementQuality:
-        """Perform both quality checking and ML classification."""
+        """Perform quality checking and ML classification."""
 
         quality = self.quality_checker.analyze(
             description=description,
@@ -59,12 +59,16 @@ class RequirementAnalysisService:
     def submit_requirement(
         self,
         requirement: Requirement,
+        project_id: str | None = None,
+        meeting_id: str | None = None,
     ) -> RequirementQuality:
-        """Analyze and save a new requirement."""
+        """Analyze and save a requirement with optional associations."""
 
         existing_descriptions = [
             item["description"]
-            for item in self.requirement_repository.get_all()
+            for item in self.requirement_repository.get_all(
+                project_id=project_id
+            )
         ]
 
         quality = self._analyze(
@@ -72,7 +76,12 @@ class RequirementAnalysisService:
             existing_descriptions,
         )
 
-        self.requirement_repository.save(requirement, quality)
+        self.requirement_repository.save(
+            requirement=requirement,
+            quality=quality,
+            project_id=project_id,
+            meeting_id=meeting_id,
+        )
 
         return quality
 
