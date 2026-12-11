@@ -42,3 +42,5 @@ generated_documents/
 # OS files
 .DS_Store
 Thumbs.db
+# Keep example configuration, never commit real secrets
+!.env.example

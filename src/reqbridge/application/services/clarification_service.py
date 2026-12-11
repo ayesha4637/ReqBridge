@@ -649,11 +649,16 @@ Instructions:
             existing_requirements=existing_requirements,
         )
 
-        self.requirement_repository.save_clarification_result(
+        saved = self.requirement_repository.save_clarification_result(
             requirement_id=requirement_id,
             clarified_description=clarified_description,
-            quality_analysis=quality_analysis,
+            quality=quality_analysis,
         )
+
+        if not saved:
+            raise RuntimeError(
+                "Failed to save the completed clarification result."
+            )
 
         return {
             "success": True,
@@ -662,3 +667,28 @@ Instructions:
             "clarified_description": clarified_description,
             "quality_analysis": quality_analysis,
         }
+
+    def verify_answer(
+        self,
+        clarification_id: str,
+        verified_by: str,
+    ) -> bool:
+        """Verify an answered clarification by an administrator."""
+
+        if not verified_by or not str(verified_by).strip():
+            raise ValueError("Administrator ID cannot be empty.")
+
+        clarification = self.clarification_repository.get_by_id(
+            clarification_id
+        )
+
+        if not clarification:
+            return False
+
+        if clarification.get("status") != "answered":
+            return False
+
+        return self.clarification_repository.verify_answer(
+            clarification_id,
+            str(verified_by),
+        )

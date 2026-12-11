@@ -58,7 +58,7 @@ function Login() {
             <ShieldCheck size={19} /> Structured. Intelligent. Reliable.
           </div>
         </div>
-        <div className="auth-footer">REQBRIDGE Â· BUILD BETTER SOFTWARE</div>
+        <div className="auth-footer">REQBRIDGE Ã‚Â· BUILD BETTER SOFTWARE</div>
       </div>
 
       <div className="auth-form-side">
@@ -142,7 +142,7 @@ function Register() {
             <ShieldCheck size={19} /> Your project journey starts here.
           </div>
         </div>
-        <div className="auth-footer">REQBRIDGE Â· BUILD BETTER SOFTWARE</div>
+        <div className="auth-footer">REQBRIDGE Ã‚Â· BUILD BETTER SOFTWARE</div>
       </div>
 
       <div className="auth-form-side">
@@ -563,7 +563,18 @@ function Projects() {
                 className="primary-button"
                 onClick={() => {
                   setSelectedProject(null);
-                  window.location.href = "/requirements";
+                  const projectId =
+                    selectedProject.project_id ||
+                    selectedProject._id ||
+                    selectedProject.id;
+
+                  if (!projectId) {
+                    alert("Project ID is missing.");
+                    return;
+                  }
+
+                  window.location.href =
+                    `/requirements?project_id=${encodeURIComponent(projectId)}`;
                 }}
               >
                 <FileText size={17} /> View requirements
@@ -609,6 +620,8 @@ function Requirements() {
   const [success, setSuccess] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const projectId = new URLSearchParams(window.location.search).get("project_id");
+
   const isClient = user?.role === "client";
 
   const canManage =
@@ -625,7 +638,9 @@ function Requirements() {
 
   async function loadRequirements() {
     try {
-      const { data } = await api.get("/requirements");
+      const { data } = await api.get("/requirements", {
+        params: projectId ? { project_id: projectId } : {},
+      });
       setRequirements(Array.isArray(data) ? data : []);
     } catch (err: any) {
       setError(err.response?.data?.detail || "Unable to load requirements.");
@@ -646,9 +661,14 @@ function Requirements() {
     setAnalysis(null);
 
     try {
+      if (!projectId) {
+        throw new Error("Open requirements from a selected project.");
+      }
+
       const { data } = await api.post("/requirements", {
         description,
         language,
+        project_id: projectId,
       });
 
       setAnalysis(data);
@@ -905,6 +925,57 @@ async function submitAnswer(clarificationId: string) {
     }
   }
 
+  /* GENERATE PROJECT IEEE SRS */
+
+  async function generateProjectSRS() {
+    if (!projectId) {
+      setError("Project ID is missing.");
+      return;
+    }
+
+    const approvedCount = requirements.filter(
+      r => r.status === "approved"
+    ).length;
+
+    if (approvedCount === 0) {
+      setError("This project has no approved requirements.");
+      return;
+    }
+
+    setBusy(true);
+    setError("");
+    setSuccess("");
+
+    try {
+      const response = await api.post(
+        `/projects/${projectId}/generate-srs`,
+        {},
+        { responseType: "blob" }
+      );
+
+      const file = new Blob([response.data], {
+        type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      });
+
+      const url = window.URL.createObjectURL(file);
+      const link = document.createElement("a");
+
+      link.href = url;
+      link.download = `ReqBridge_SRS_Project_${projectId}.docx`;
+
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      window.URL.revokeObjectURL(url);
+
+      setSuccess("Project IEEE SRS downloaded successfully.");
+    } catch (err: any) {
+      setError("Project SRS generation failed. Please check the approved requirements.");
+    } finally {
+      setBusy(false);
+    }
+  }
   /* SEARCH AND FILTER */
 
   const filteredRequirements = requirements.filter(r => {
@@ -1097,6 +1168,19 @@ async function submitAnswer(clarificationId: string) {
             </p>
           </div>
 
+          {canManage && projectId && (
+            <button
+              className="primary-button"
+              disabled={
+                busy ||
+                !requirements.some(r => r.status === "approved")
+              }
+              onClick={() => void generateProjectSRS()}
+            >
+              <Download size={17} />
+              Generate Project IEEE SRS
+            </button>
+          )}
           <button
             className="icon-button"
             onClick={() => void loadRequirements()}
@@ -1283,7 +1367,7 @@ async function submitAnswer(clarificationId: string) {
                 />
               </div>
 
-              {canManage && (
+              {isClient && (
                 <button
                   className="primary-button full"
                   onClick={() => void generateClarifications()}
@@ -1388,7 +1472,7 @@ async function submitAnswer(clarificationId: string) {
 
             {/* STATUS MANAGEMENT */}
 
-            {canManage && (
+            {user?.role === "administrator" && (
               <div className="detail-actions">
                 <label>Update requirement status</label>
 
@@ -1560,7 +1644,7 @@ function Layout() {
           </div>
 
           <div className="topbar-actions">
-            <span className="online-indicator">â— System online</span>
+            <span className="online-indicator">Ã¢â€”Â System online</span>
             <button className="icon-button" title="Notifications">
               <Bell size={19} />
             </button>
@@ -1607,4 +1691,3 @@ export default function App() {
     </BrowserRouter>
   );
 }
-

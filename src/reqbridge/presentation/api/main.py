@@ -22,6 +22,7 @@ from reqbridge.application.services.clarification_service import (
 from reqbridge.application.services.requirement_access_service import (
     RequirementAccessService,
 )
+from reqbridge.application.services.project_service import ProjectService
 
 from reqbridge.infrastructure.database.requirement_repository import (
     RequirementRepository,
@@ -71,6 +72,7 @@ clarification_service = ClarificationService()
 repository = RequirementRepository()
 srs_generator = SRSGenerator()
 access_service = RequirementAccessService()
+project_service = ProjectService()
 
 
 # ============================================================
@@ -80,6 +82,7 @@ access_service = RequirementAccessService()
 class RequirementInput(BaseModel):
     description: str
     language: str
+    project_id: str | None = None
 
 
 class RequirementUpdate(BaseModel):
@@ -118,6 +121,31 @@ def get_accessible_requirement(
         )
 
     return requirement
+
+
+def ensure_project_access(project_id: str, user: dict) -> dict:
+    project = project_service.get_project(project_id)
+
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+
+    role = str(user.get("role", "")).lower()
+    user_id = get_user_id(user)
+
+    if role in ("admin", "administrator"):
+        return project
+
+    if role == "client":
+        allowed = str(project.get("client_id")) == user_id
+    elif role in ("business_analyst", "business analyst", "analyst"):
+        allowed = str(project.get("business_analyst_id")) == user_id
+    else:
+        allowed = False
+
+    if not allowed:
+        raise HTTPException(status_code=403, detail="Project access denied.")
+
+    return project
 
 
 def quality_response(quality) -> dict:
@@ -176,11 +204,20 @@ def submit_requirement(
                 "Requirement description must contain at least 5 characters."
             )
 
-        quality = analysis_service.submit_requirement(requirement)
+        if not data.project_id:
+            raise ValueError("project_id is required for valid requirement submissions.")
+
+        ensure_project_access(data.project_id, current_user)
+
+        quality = analysis_service.submit_requirement(
+            requirement,
+            project_id=data.project_id,
+        )
 
         return {
             "message": "Requirement submitted successfully",
             "requirement_id": str(requirement.id),
+            "project_id": data.project_id,
             "submitted_by": current_user["full_name"],
             "description": requirement.description,
             "language": requirement.language,
@@ -198,7 +235,14 @@ def submit_requirement(
 @app.get("/requirements")
 def get_requirements(
     current_user: Annotated[dict, Depends(get_current_user)],
+    project_id: str | None = None,
 ):
+    # New project-specific retrieval.
+    if project_id:
+        ensure_project_access(project_id, current_user)
+        return repository.get_all(project_id=project_id)
+
+    # Preserve the existing API behavior for older clients.
     role = current_user["role"]
 
     if role == UserRole.CLIENT.value:
@@ -319,12 +363,7 @@ def generate_clarifications(
     requirement_id: str,
     current_user: Annotated[
         dict,
-        Depends(
-            require_roles(
-                UserRole.ADMINISTRATOR,
-                UserRole.BUSINESS_ANALYST,
-            )
-        ),
+        Depends(require_roles(UserRole.CLIENT)),
     ],
 ):
     get_accessible_requirement(requirement_id, current_user)
@@ -345,6 +384,54 @@ def generate_clarifications(
         "total_questions": len(questions),
     }
 
+
+@app.post("/clarifications/{clarification_id}/verify")
+def verify_clarification_answer(
+    clarification_id: str,
+    current_user: Annotated[
+        dict,
+        Depends(require_roles(UserRole.ADMINISTRATOR)),
+    ],
+):
+    clarification = clarification_service.clarification_repository.get_by_id(
+        clarification_id
+    )
+
+    if clarification is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Clarification not found.",
+        )
+
+    get_accessible_requirement(
+        clarification["requirement_id"],
+        current_user,
+    )
+
+    try:
+        verified = clarification_service.verify_answer(
+            clarification_id=clarification_id,
+            verified_by=get_user_id(current_user),
+        )
+
+        if not verified:
+            raise HTTPException(
+                status_code=400,
+                detail="Clarification cannot be verified. It may not be answered or is already verified.",
+            )
+
+        return {
+            "success": True,
+            "message": "Clarification answer verified successfully.",
+            "clarification_id": clarification_id,
+            "verified_by": get_user_id(current_user),
+        }
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error),
+        )
 
 @app.get("/requirements/{requirement_id}/clarifications")
 def get_clarifications(
@@ -473,6 +560,64 @@ def delete_requirement(
 # ============================================================
 # IEEE SRS GENERATION
 # ============================================================
+
+# ============================================================
+# PROJECT IEEE SRS GENERATION
+# ============================================================
+
+@app.post("/projects/{project_id}/generate-srs")
+def generate_project_srs(
+    project_id: str,
+    current_user: Annotated[
+        dict,
+        Depends(
+            require_roles(
+                UserRole.ADMINISTRATOR,
+                UserRole.BUSINESS_ANALYST,
+            )
+        ),
+    ],
+):
+    ensure_project_access(project_id, current_user)
+
+    requirements = repository.get_all(project_id=project_id)
+    approved = [
+        item for item in requirements
+        if item.get("status") == RequirementStatus.APPROVED.value
+    ]
+
+    if not approved:
+        raise HTTPException(
+            status_code=400,
+            detail="This project has no approved requirements for SRS generation.",
+        )
+
+    combined = {
+        "requirement_id": f"PROJECT_{project_id}",
+        "description": "\\n\\n".join(
+            f"{index}. {item.get('clarified_description') or item.get('description', '')}"
+            for index, item in enumerate(approved, start=1)
+        ),
+        "status": RequirementStatus.APPROVED.value,
+        "quality_analysis": {},
+    }
+
+    try:
+        file_path = srs_generator.generate(combined)
+        return FileResponse(
+            path=str(file_path),
+            filename=f"ReqBridge_SRS_Project_{project_id}.docx",
+            media_type=(
+                "application/vnd.openxmlformats-officedocument."
+                "wordprocessingml.document"
+            ),
+        )
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Project SRS generation failed: {error}",
+        ) from error
+
 
 @app.post("/requirements/{requirement_id}/generate-srs")
 def generate_srs(

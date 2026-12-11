@@ -327,3 +327,38 @@ def test_submit_answer_requirement_missing_after_completion(service):
     service.requirement_repository.get_by_id.return_value = None
 
     assert service.submit_answer("CL-1", "Email") is None
+
+def test_verify_answer(service):
+    service.clarification_repository.get_by_id.return_value = {
+        "clarification_id": "CL-1",
+        "status": "answered",
+    }
+    service.clarification_repository.verify_answer.return_value = True
+
+    result = service.verify_answer("CL-1", "ADMIN-1")
+
+    assert result is True
+    service.clarification_repository.verify_answer.assert_called_once_with(
+        "CL-1",
+        "ADMIN-1",
+    )
+
+
+def test_verify_answer_not_found(service):
+    service.clarification_repository.get_by_id.return_value = None
+
+    assert service.verify_answer("CL-1", "ADMIN-1") is False
+
+
+def test_verify_answer_not_answered(service):
+    service.clarification_repository.get_by_id.return_value = {
+        "clarification_id": "CL-1",
+        "status": "pending",
+    }
+
+    assert service.verify_answer("CL-1", "ADMIN-1") is False
+
+
+def test_verify_answer_empty_admin_id(service):
+    with pytest.raises(ValueError, match="Administrator ID"):
+        service.verify_answer("CL-1", "  ")

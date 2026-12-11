@@ -1,4 +1,4 @@
-
+﻿
 """MongoDB repository for requirement clarifications."""
 
 from datetime import datetime, timezone
@@ -82,6 +82,30 @@ class ClarificationRepository:
         )
 
         return result.modified_count > 0
+
+    def verify_answer(
+        self,
+        clarification_id: str,
+        verified_by: str,
+    ) -> bool:
+        """Verify an answered clarification and record the administrator."""
+
+        result = self.collection.update_one(
+            {
+                "clarification_id": str(clarification_id),
+                "status": "answered",
+            },
+            {
+                "$set": {
+                    "status": "verified",
+                    "verified_at": datetime.now(timezone.utc),
+                    "verified_by": str(verified_by),
+                }
+            },
+        )
+
+        return result.modified_count > 0
+
 
     def delete_by_requirement(
         self,
