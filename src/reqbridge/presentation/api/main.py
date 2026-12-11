@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-
+from fastapi.middleware.cors import CORSMiddleware
 from reqbridge.domain.entities.requirement import (
     Requirement,
     RequirementStatus,
@@ -50,6 +50,16 @@ app = FastAPI(
     title="ReqBridge API",
     description="AI-Powered Requirements Engineering Assistant",
     version="1.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "https://reqbridge.netlify.app",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
